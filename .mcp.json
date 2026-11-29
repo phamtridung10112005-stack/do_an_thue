@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sepay": {
+      "type": "http",
+      "url": "https://my.sepay.vn/mcp"
+    }
+  }
+}

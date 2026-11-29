@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trạm bảo vệ bãi xe</title>
+<!-- tất cả để sẵn trên Pi (thư mục static/): chạy được khi không có Internet -->
+<link href="/static/fonts.css" rel="stylesheet">
+<script src="/static/qrcode.min.js"></script>
+<style>
+  /* Hướng thiết kế: trạm bảo vệ. Tường sơn xám xanh, thanh barie sọc đỏ trắng, vé gửi xe giấy.
+     Một họ chữ Archivo: bản hẹp đậm cho biển số và con số, bản thường cho chữ. */
+  :root {
+    --wall:#DCE2E5; --paper:#FBFAF5; --ink:#1D2B3A; --muted:#5A6874; --line:#C3CCD1;
+    --red:#D3242B; --red-2:#A91B21; --go:#17794D; --ticket:#F6E3A1; --ticket-ink:#3A2E0C;
+    --booth:#24313D; --booth-ink:#E7ECEF; --booth-muted:#A4B0B9;
+    --plate:#FFFFFF; --plate-ink:#121820;
+    --font:"Archivo", "Arial Narrow", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --wall:#121A21; --paper:#1A242D; --ink:#E3E8EC; --muted:#93A1AC; --line:#2C3A46;
+      --red:#E5484D; --red-2:#C7353A; --go:#3DB07A; --ticket:#3B3420; --ticket-ink:#F3E3AE; --booth:#0D141A;
+    }
+  }
+  :root[data-theme="dark"] {
+    --wall:#121A21; --paper:#1A242D; --ink:#E3E8EC; --muted:#93A1AC; --line:#2C3A46;
+    --red:#E5484D; --red-2:#C7353A; --go:#3DB07A; --ticket:#3B3420; --ticket-ink:#F3E3AE; --booth:#0D141A;
+  }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
+  body { margin:0; background:var(--wall); color:var(--ink); font:400 15px/1.5 var(--font); font-stretch:100%; }
+  button, input, select { font:inherit; color:inherit; }
+  :focus-visible { outline:3px solid var(--red); outline-offset:2px; }
+  .muted { color:var(--muted); }
+  [hidden] { display:none !important; }
+  .num-font { font-variant-numeric:tabular-nums; }
+
+  /* --- đầu trang: tên trạm + chỉ số ca trực --- */
+  .top { display:flex; flex-wrap:wrap; align-items:flex-end; gap:16px 40px; padding:22px 24px 18px; max-width:1600px; margin:0 auto; }
+  .title { margin-right:auto; }
+  .title h1 { margin:0; font:800 34px/1 var(--font); font-stretch:72%; letter-spacing:-.2px; }
+  .title p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+  .stat { display:grid; gap:2px; }
+  .stat span { font-size:13px; color:var(--muted); }
+  .stat b { font:700 30px/1 var(--font); font-stretch:68%; font-variant-numeric:tabular-nums; }
+  /* chỗ khách = các ô đỗ kẻ vạch trắng; ô có xe tô đặc */
+  .bays { display:grid; grid-auto-flow:column; grid-template-rows:repeat(2, 9px); gap:2px; margin-top:6px; }
+  .bays i { width:6px; border:1px solid var(--muted); border-radius:1px; opacity:.55; }
+  .bays i.on { background:var(--ink); border-color:var(--ink); opacity:1; }
+  .bays.full i.on { background:var(--red); border-color:var(--red); }
+  .dev { display:inline-flex; align-items:center; gap:7px; font-size:14px; padding:6px 12px; border-radius:99px;
+         background:var(--paper); border:1px solid var(--line); align-self:center; }
+  .dev::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  .dev.ok::before { background:var(--go); } .dev.bad { color:var(--red); border-color:var(--red); } .dev.bad::before { background:var(--red); }
+  .linkbtn { background:none; border:0; color:var(--muted); text-decoration:underline; text-underline-offset:3px; cursor:pointer; padding:4px; align-self:center; }
+
+  /* --- bố cục --- */
+  .console { display:grid; gap:20px; padding:0 24px 24px; grid-template-columns:minmax(0, 1fr) 360px; align-items:start; max-width:1600px; margin:0 auto; }
+  .main { display:grid; gap:20px; min-width:0; }
+  .side { display:grid; gap:20px; min-width:0; position:sticky; top:20px; }
+  @media (max-width:1100px) {
+    .console { grid-template-columns:1fr; } .side { display:contents; }
+    .queue.has { order:-1; }  /* màn hẹp: xe chờ trả tiền lên đầu */
+  }
+  @media (max-width:600px) { .console { padding:0 16px 16px; gap:16px; } .top { padding:16px; gap:12px 24px; } .title h1 { font-size:28px; } }
+
+  h2 { margin:0; font:700 22px/1.15 var(--font); font-stretch:78%; }
+  .panel { background:var(--paper); border-radius:4px; padding:18px; min-width:0; box-shadow:0 1px 0 var(--line); }
+
+  /* --- cổng: ô cửa trạm, cam + barie --- */
+  .gates { display:grid; gap:20px; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); }
+  .gate { background:var(--booth); color:var(--booth-ink); border-radius:12px; padding:12px; display:grid; gap:12px; }
+  .gate header { display:flex; align-items:baseline; gap:10px; padding:2px 4px 0; }
+  .gate h2 { color:#fff; margin-right:auto; font-size:26px; }
+  .live { font-size:13px; display:inline-flex; align-items:center; gap:6px; color:var(--booth-muted); }
+  .live::before { content:""; width:8px; height:8px; border-radius:50%; background:#6A747C; align-self:center; }
+  .live.ok::before { background:#4CD17E; } .live.bad { color:#FF8A84; } .live.bad::before { background:#FF6B63; }
+  .screen { position:relative; background:#000; border-radius:6px; overflow:hidden; }
+  .screen img { width:100%; height:auto; display:block; }
+  .screen.off { aspect-ratio:16/9; } .screen.off img { visibility:hidden; position:absolute; }
+  .screen .nosig { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:#8E989F; font-size:14px;
+                   background:repeating-linear-gradient(135deg, #0E1418 0 12px, #141B20 12px 24px); }
+  .readout { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:0 4px; }
+  .readout .who { font-size:13.5px; color:var(--booth-muted); line-height:1.4; flex:1 1 140px; }
+  .readout .who b { color:#fff; font-weight:600; display:block; font-size:15px; }
+  .readout .who b.ban { color:#FF8A84; }
+
+  /* thanh barie: trụ + cần sọc đỏ trắng; nhấc lên khi cổng vừa mở */
+  /* overflow:hidden: cần nhấc lên bị cắt trong dải này, không đè lên biển số phía trên */
+  .barrier { display:flex; align-items:center; gap:0; height:62px; padding:0 4px; overflow:hidden; }
+  .post { flex:none; display:grid; place-items:center; height:58px; padding:0 14px; border-radius:6px; background:#3A4855; z-index:1; }
+  .arm { flex:1; height:14px; border-radius:0 7px 7px 0; transform-origin:0 50%; margin-left:-2px;
+         background:repeating-linear-gradient(90deg, var(--red) 0 34px, #fff 34px 68px); box-shadow:0 2px 0 rgba(0,0,0,.35); }
+  .arm { align-self:flex-end; margin-bottom:12px; }
+  .gate.up .arm { transform:rotate(-38deg); }
+  .state { flex:none; align-self:flex-end; margin:0 0 10px 12px; font:700 15px/1.1 var(--font); font-stretch:80%; color:var(--booth-muted); min-width:64px; }
+  .gate.up .state { color:#4CD17E; }
+  @media (prefers-reduced-motion: no-preference) {
+    .arm { transition:transform .7s cubic-bezier(.3, 1.4, .5, 1); }
+    .gate.flash .plate.big { animation:pop .45s ease-out; }
+    @keyframes pop { from { transform:scale(.9); } to { transform:none; } }
+  }
+
+  /* --- biển số xe --- */
+  .plate { display:inline-block; background:var(--plate); color:var(--plate-ink); border:2px solid var(--plate-ink);
+           box-shadow:inset 0 0 0 2px var(--plate), inset 0 0 0 3.5px var(--plate-ink); border-radius:5px; padding:1px 9px;
+           font:700 17px/1.35 var(--font); font-stretch:66%; letter-spacing:.6px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .plate.big { font-size:44px; line-height:1.1; padding:4px 18px; border-width:3px; border-radius:8px; letter-spacing:1.2px;
+               box-shadow:inset 0 0 0 3px var(--plate), inset 0 0 0 5px var(--plate-ink); }
+  .plate.none { color:#7D8992; border-style:dashed; box-shadow:none; background:transparent; border-color:#56626C; }
+  .plate.ban { background:#FFE3E1; outline:3px solid var(--red); outline-offset:2px; }
+  .plate.res { outline:3px solid #4CD17E; outline-offset:2px; }
+  .card-id { font:600 14px/1 var(--font); font-stretch:70%; letter-spacing:1px; color:var(--muted); }
+
+  /* --- nút --- */
+  .btn { border:0; border-radius:4px; padding:9px 16px; background:var(--ink); color:var(--paper); font-weight:600; cursor:pointer; }
+  .btn:hover { filter:brightness(1.15); }
+  .btn.open { background:var(--go); color:#fff; font:700 17px/1 var(--font); font-stretch:82%; padding:12px 16px; border-radius:4px; }
+  .btn.quiet { background:transparent; color:var(--ink); box-shadow:inset 0 0 0 1px var(--line); }
+  .btn.quiet:hover { background:var(--wall); filter:none; }
+  .btn.warn { background:transparent; color:var(--red); padding:5px 10px; font-weight:600; }
+  .btn.warn:hover { background:color-mix(in srgb, var(--red) 10%, transparent); filter:none; }
+  input, select { padding:8px 10px; border:1px solid var(--line); border-radius:4px; background:var(--paper); min-width:0; }
+  input::placeholder { color:var(--muted); }
+  .form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .form input { flex:1 1 120px; }
+
+  /* --- thu tiền: mỗi khoản là một vé gửi xe, mép răng cưa --- */
+  .queue h2 { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .queue .count { font:400 14px var(--font); color:var(--muted); }
+  .queue.has { box-shadow:inset 0 5px 0 var(--red), 0 1px 0 var(--line); }
+  .queue.has .count { color:var(--red); font-weight:600; }
+  .ticket { position:relative; margin-top:14px; background:var(--ticket); color:var(--ticket-ink); padding:14px 14px 12px;
+            display:grid; gap:12px;
+            -webkit-mask:radial-gradient(circle 5px at 50% 0, #0000 98%, #000) 0 0 / 14px 100% repeat-x,
+                         radial-gradient(circle 5px at 50% 100%, #0000 98%, #000) 0 0 / 14px 100% repeat-x;
+            -webkit-mask-composite:source-in; mask-composite:intersect;
+            mask:radial-gradient(circle 5px at 50% 0, #0000 98%, #000) 0 0 / 14px 100% repeat-x,
+                 radial-gradient(circle 5px at 50% 100%, #0000 98%, #000) 0 0 / 14px 100% repeat-x; }
+  .ticket .row { display:flex; gap:14px; align-items:center; }
+  .ticket .qr { background:#fff; padding:6px; line-height:0; flex:none; border-radius:2px; }
+  .ticket .qr canvas, .ticket .qr img { width:128px !important; height:128px !important; }
+  .ticket .meta { font-size:13.5px; display:grid; gap:4px; min-width:0; }
+  .ticket .meta .plate { justify-self:start; }
+  .amount { font:800 36px/1 var(--font); font-stretch:64%; font-variant-numeric:tabular-nums; }
+  .ticket .code { border-top:1px dashed color-mix(in srgb, var(--ticket-ink) 45%, transparent); padding-top:10px;
+                  display:flex; justify-content:space-between; gap:8px; font-size:13.5px; }
+  .ticket .code b { font-stretch:75%; letter-spacing:.6px; font-size:16px; }
+  .lostnote { color:var(--red); font-weight:600; }
+  /* tiền về không ghi đúng mã BX: bảo vệ gán tay cho một vé */
+  .unmatched h3 { margin:16px 0 4px; font:700 16px/1.2 var(--font); font-stretch:80%; color:var(--red); }
+  .um { display:grid; gap:4px; padding:8px 0; border-top:1px dashed var(--line); font-size:13.5px; }
+  .um .note { color:var(--muted); overflow-wrap:anywhere; }
+  /* ảnh xe lúc vào / lúc ra đặt cạnh nhau để bảo vệ so */
+  .shots { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .shots figure { margin:0; display:grid; gap:2px; font-size:12px; }
+  .shots img, .nophoto { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:2px; background:#00000018; display:block; }
+  .nophoto { display:grid; place-items:center; color:var(--muted); font-size:12px; }
+  .mismatch { background:var(--red); color:#fff; padding:8px 10px; border-radius:3px; font-size:13.5px; display:grid; gap:6px; }
+  .mismatch b { font-size:15px; }
+  .mismatch .plate { justify-self:start; }
+  .thumbs { display:flex; gap:4px; }
+  .thumbs img, .thumbs .nophoto { width:56px; height:42px; aspect-ratio:auto; }
+  .thumbs a { line-height:0; }
+  .status { font-size:12.5px; font-weight:600; padding:2px 8px; border-radius:2px; white-space:nowrap; }
+  .status.in { color:var(--go); background:color-mix(in srgb, var(--go) 14%, transparent); }
+  .status.out { color:var(--muted); background:var(--wall); }
+  .status.void { color:var(--red); background:color-mix(in srgb, var(--red) 12%, transparent); }
+  #sres h3, .chart h3 { margin:16px 0 6px; }
+  .seg { display:flex; gap:4px; } .seg .btn[aria-pressed="true"] { background:var(--ink); color:var(--paper); box-shadow:none; }
+  /* 8 chỉ số = 2 hàng x 4 cột, khít không thừa ô (auto-fit để lại mảng xám ở hàng cuối) */
+  .kpis { display:grid; grid-template-columns:repeat(4, 1fr); gap:1px; background:var(--line); border:1px solid var(--line); margin-bottom:20px; }
+  @media (max-width:600px) { .kpis { grid-template-columns:repeat(2, 1fr); } }
+  .kpis div { background:var(--paper); padding:10px 12px; display:grid; gap:2px; }
+  .kpis span { font-size:12.5px; color:var(--muted); }
+  .kpis b { font:700 24px/1.1 var(--font); font-stretch:70%; font-variant-numeric:tabular-nums; }
+  .kpis b.bad { color:var(--red); }
+  .settings { display:grid; gap:14px; max-width:460px; }
+  .settings label { display:grid; gap:4px; font-size:14px; }
+  .settings p { margin:0; font-size:13px; }
+  .match { display:inline-block; margin-left:6px; font-size:12px; font-weight:600; padding:1px 6px; border-radius:2px; }
+  .match.ok { color:var(--go); background:color-mix(in srgb, var(--go) 14%, transparent); }
+  .match.bad { color:#fff; background:var(--red); }
+  .btn.pay { background:var(--ticket-ink); color:var(--ticket); width:100%; padding:11px; }
+  .empty { color:var(--muted); margin:8px 0 0; }
+  .banknote { margin:4px 0 0; font-size:13px; color:var(--muted); }
+  .banknote.ok { color:var(--go); } .banknote.bad { color:var(--red); font-weight:600; }
+
+  /* --- nhật ký --- */
+  .log { max-height:340px; overflow:auto; margin:10px -4px 0; padding:0 4px; font-size:13.5px; }
+  .log div { display:grid; grid-template-columns:44px 1fr; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  .log time { color:var(--muted); font-variant-numeric:tabular-nums; }
+  .log .alert { color:var(--red); font-weight:600; }
+  .log .open { color:var(--go); }
+
+  details.tools summary { cursor:pointer; font:700 18px/1.2 var(--font); font-stretch:78%; }
+  details.tools[open] summary { margin-bottom:12px; }
+  details.tools .grp { display:grid; gap:6px; margin-top:12px; }
+  details.tools label { font-size:13px; color:var(--muted); }
+
+  /* --- tab --- */
+  .tabs { display:flex; gap:2px; border-bottom:1px solid var(--line); margin:-6px -6px 16px; padding:0 6px; overflow:auto hidden; scrollbar-width:none; }
+  .tab { background:none; border:0; padding:10px 12px; margin-bottom:-1px; border-bottom:3px solid transparent; cursor:pointer;
+         font:700 18px/1 var(--font); font-stretch:78%; color:var(--muted); white-space:nowrap; }
+  .tab[aria-selected="true"] { color:var(--ink); border-bottom-color:var(--red); }
+  .tab .n { font:500 13px/1 var(--font); background:var(--wall); color:var(--ink); border-radius:99px; padding:2px 7px; margin-left:5px; vertical-align:2px; }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-bottom:12px; }
+
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:middle; }
+  th { font-weight:500; color:var(--muted); font-size:13px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tbody tr:hover { background:color-mix(in srgb, var(--wall) 55%, transparent); }
+  .kind { font-size:12.5px; font-weight:600; padding:2px 8px; border-radius:2px; }
+  .kind.resident { background:color-mix(in srgb, var(--go) 15%, transparent); color:var(--go); }
+  .kind.visitor { background:var(--ticket); color:var(--ticket-ink); }
+  .long { color:var(--red); font-weight:600; }
+
+  /* --- thống kê --- */
+  .stats { display:grid; gap:28px; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); }
+  .chart h3 { margin:0 0 2px; font:700 18px/1.2 var(--font); font-stretch:78%; }
+  .bars { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; align-items:end; height:160px; margin-top:12px; border-bottom:2px solid var(--ink); }
+  .bars.h24 { gap:2px; }
+  .bars div { position:relative; background:var(--ink); min-height:2px; }
+  .bars div.today { background:var(--red); }
+  .bars div:hover::after { content:attr(data-tip); position:absolute; bottom:calc(100% + 6px); left:50%; transform:translateX(-50%);
+          background:var(--ink); color:var(--paper); font-size:12px; padding:3px 7px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .axis { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; font-size:12px; color:var(--muted); text-align:center; margin-top:4px; }
+  .axis.h24 { gap:2px; }
+  .export { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:24px; padding-top:16px; border-top:1px solid var(--line); }
+  .export a { text-decoration:none; }
+
+  /* --- đăng nhập: cửa trạm, barie đang hạ --- */
+  .login { position:fixed; inset:0; z-index:10; display:grid; place-items:center; padding:16px; background:var(--booth); color:var(--booth-ink); }
+  .login form { width:min(360px, 100%); display:grid; gap:14px; }
+  .login .stripe { height:14px; border-radius:7px; background:repeating-linear-gradient(90deg, var(--red) 0 34px, #fff 34px 68px); }
+  .login h1 { margin:6px 0 0; font:800 38px/1 var(--font); font-stretch:70%; color:#fff; }
+  .login input { background:#fff; color:#121820; border:0; padding:12px; font-size:16px; }
+  .login .btn { background:var(--go); color:#fff; padding:12px; }
+  .login .err { color:#FFB4AE; min-height:1.5em; margin:0; }
+
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--paper);
+           padding:10px 16px; border-radius:4px; z-index:20; max-width:calc(100% - 32px); }
+</style>
+</head>
+<body>
+
+<div class="login" id="login" hidden>
+  <form onsubmit="login(event)">
+    <div class="stripe" aria-hidden="true"></div>
+    <h1>Trạm bảo vệ bãi xe</h1>
+    <label for="pw">Mật khẩu ca trực</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <button class="btn" type="submit">Vào trạm</button>
+    <p class="err" id="loginErr" role="alert"></p>
+  </form>
+</div>
+
+<header class="top">
+  <div class="title">
+    <h1>Bãi đỗ xe chung cư</h1>
+    <p id="clock">—</p>
+  </div>
+  <div class="stat" title="Chỗ dành cho khách vãng lai">
+    <span>Chỗ khách đang dùng</span><b id="occ">—</b><div class="bays" id="slots" aria-hidden="true"></div>
+  </div>
+  <div class="stat"><span>Thu hôm nay</span><b id="revenue">—</b></div>
+  <div class="stat"><span>Giá khách vãng lai</span><b id="price">—</b></div>
+  <span class="dev" id="devEsp">Barie và đầu đọc thẻ</span>
+  <button class="linkbtn" id="logout" onclick="logout()" hidden>Đăng xuất</button>
+</header>
+
+<div class="console">
+  <div class="main">
+    <div class="gates">
+      <section class="gate" data-gate="in" aria-label="Cổng vào">
+        <header><h2>Cổng vào</h2><span class="live" data-online>—</span></header>
+        <div class="screen off"><img src="/cam/in" alt="Cam cổng vào"><div class="nosig" data-nosig hidden>Mất tín hiệu cam cổng vào.<br>Kiểm tra cáp USB.</div></div>
+        <div class="readout">
+          <span class="plate big none" data-plate>— — —</span>
+          <div class="who" data-who>Chưa đọc được biển</div>
+        </div>
+        <div class="barrier">
+          <div class="post"><button class="btn open" onclick="openGate('in')">Mở cổng vào</button></div>
+          <div class="arm" aria-hidden="true"></div>
+          <span class="state" data-state>Đang đóng</span>
+        </div>
+      </section>
+      <section class="gate" data-gate="out" aria-label="Cổng ra">
+        <header><h2>Cổng ra</h2><span class="live" data-online>—</span></header>
+        <div class="screen off"><img src="/cam/out" alt="Cam cổng ra"><div class="nosig" data-nosig hidden>Mất tín hiệu cam cổng ra.<br>Kiểm tra cáp USB.</div></div>
+        <div class="readout">
+          <span class="plate big none" data-plate>— — —</span>
+          <div class="who" data-who>Chưa đọc được biển</div>
+        </div>
+        <div class="barrier">
+          <div class="post"><button class="btn open" onclick="openGate('out')">Mở cổng ra</button></div>
+          <div class="arm" aria-hidden="true"></div>
+          <span class="state" data-state>Đang đóng</span>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-tab="inside" aria-selected="true">Xe trong bãi<span class="n" id="nInside">0</span></button>
+        <button class="tab" role="tab" data-tab="search" aria-selected="false">Tìm xe</button>
+        <button class="tab" role="tab" data-tab="history" aria-selected="false">Lượt ra</button>
+        <button class="tab" role="tab" data-tab="residents" aria-selected="false">Cư dân<span class="n" id="nRes">0</span></button>
+        <button class="tab" role="tab" data-tab="blacklist" aria-selected="false">Biển bị chặn<span class="n" id="nBan">0</span></button>
+        <button class="tab" role="tab" data-tab="stats" aria-selected="false">Thống kê</button>
+        <button class="tab" role="tab" data-tab="settings" aria-selected="false">Cài đặt</button>
+      </div>
+
+      <div data-pane="inside">
+        <div class="scroll"><table>
+          <thead><tr><th>Loại</th><th>Biển số</th><th>Thẻ</th><th>Vào lúc</th><th class="num">Đã gửi</th><th class="num">Tạm tính</th><th></th></tr></thead>
+          <tbody id="inside"></tbody>
+        </table></div>
+      </div>
+
+      <div data-pane="search" hidden>
+        <form class="form toolbar" onsubmit="doSearch(event)">
+          <input id="sq" placeholder="Biển số, căn hộ hoặc tên chủ xe" aria-label="Tìm xe" style="flex-basis:280px">
+          <button class="btn">Tìm</button>
+        </form>
+        <div id="sres"><p class="muted" style="margin:0">Gõ biển số (vd 51G12345 hoặc chỉ 12345), số căn hộ (vd B1204) hoặc tên chủ xe để biết xe có đang trong bãi không.</p></div>
+      </div>
+
+      <div data-pane="history" hidden>
+        <div class="toolbar">
+          <input id="hq" placeholder="Tìm biển số hoặc mã thẻ" oninput="draw()" aria-label="Tìm trong lượt ra">
+          <span class="muted" id="hcount"></span>
+        </div>
+        <div class="scroll"><table>
+          <thead><tr><th>Loại</th><th>Biển vào / thẻ</th><th>Biển ra</th><th>Ảnh vào / ra</th><th>Vào</th><th>Ra</th><th class="num">Thời gian</th><th class="num">Phí</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table></div>
+      </div>
+
+      <div data-pane="residents" hidden>
+        <form class="form toolbar" onsubmit="addResident(event)">
+          <input id="rPlate" placeholder="Biển số, vd 59X1-123.45" required aria-label="Biển số">
+          <input id="rOwner" placeholder="Chủ xe" aria-label="Chủ xe">
+          <input id="rApt" placeholder="Căn hộ" style="flex-basis:80px" aria-label="Căn hộ">
+          <button class="btn" id="rBtn">Thêm cư dân</button>
+          <button class="btn quiet" type="button" id="rCancel" onclick="cancelEdit('r')" hidden>Hủy sửa</button>
+        </form>
+        <div class="scroll"><table>
+          <thead><tr><th>Biển số</th><th>Chủ xe</th><th>Căn hộ</th><th></th></tr></thead>
+          <tbody id="residents"></tbody>
+        </table></div>
+      </div>
+
+      <div data-pane="blacklist" hidden>
+        <p class="muted" style="margin:0 0 12px">Xe biển bị chặn không tự mở cổng, quẹt thẻ cũng không vào được. Cam đọc thấy sẽ báo đỏ trong nhật ký.</p>
+        <form class="form toolbar" onsubmit="addBan(event)">
+          <input id="bPlate" placeholder="Biển số" required aria-label="Biển số cần chặn">
+          <input id="bReason" placeholder="Lý do, vd nợ phí tháng 10" style="flex-basis:220px" aria-label="Lý do chặn">
+          <button class="btn" id="bBtn">Chặn biển</button>
+          <button class="btn quiet" type="button" id="bCancel" onclick="cancelEdit('b')" hidden>Hủy sửa</button>
+        </form>
+        <div class="scroll"><table>
+          <thead><tr><th>Biển số</th><th>Lý do</th><th>Từ ngày</th><th></th></tr></thead>
+          <tbody id="blacklist"></tbody>
+        </table></div>
+      </div>
+
+      <div data-pane="stats" hidden>
+        <div class="toolbar">
+          <div class="seg" role="group" aria-label="Kỳ thống kê">
+            <button class="btn quiet" data-days="1">Hôm nay</button><button class="btn quiet" data-days="7">7 ngày</button><button class="btn quiet" data-days="30">30 ngày</button>
+          </div>
+          <span class="muted" id="stRange"></span>
+        </div>
+        <div class="kpis" id="kpis"></div>
+        <div class="stats">
+          <div class="chart"><h3>Doanh thu theo ngày</h3><span class="muted" id="weekSum"></span>
+            <div class="bars" id="wRev"></div><div class="axis" id="wAxis"></div></div>
+          <div class="chart"><h3>Lượt xe vào theo giờ</h3><span class="muted" id="daySum"></span>
+            <div class="bars h24" id="hBars"></div><div class="axis h24" id="hAxis"></div></div>
+        </div>
+        <div class="stats" style="margin-top:24px">
+          <div class="chart"><h3>Xe gửi nhiều nhất</h3><div class="scroll"><table id="stTop"></table></div></div>
+          <div class="chart"><h3>Cách xác nhận tiền</h3><div class="scroll"><table id="stHow"></table></div></div>
+        </div>
+        <div class="export">
+          <span>Tải danh sách lượt gửi (mở bằng Excel):</span>
+          <a class="btn quiet" href="/api/export.csv?days=1" download>Hôm nay</a>
+          <a class="btn quiet" href="/api/export.csv?days=7" download>7 ngày</a>
+          <a class="btn quiet" href="/api/export.csv?days=30" download>30 ngày</a>
+          <a class="btn quiet" href="/api/export.csv?days=365" download>1 năm</a>
+          <a class="btn" id="sheet" target="_blank" rel="noopener" hidden>Mở Google Sheet giao dịch ngân hàng</a>
+        </div>
+      </div>
+      <div data-pane="settings" hidden>
+        <form class="settings" onsubmit="saveSettings(event)">
+          <label>Giá gửi xe khách vãng lai (đồng/giờ, tính tròn lên, tối thiểu 1 giờ)
+            <input id="setPrice" type="number" min="1000" max="1000000" step="500" required></label>
+          <label>Phí mất thẻ (đồng, cộng vào tiền gửi xe)
+            <input id="setLost" type="number" min="0" max="5000000" step="1000" required></label>
+          <label>Số chỗ dành cho khách vãng lai (cư dân không giới hạn)
+            <input id="setSlots" type="number" min="0" max="5000" required></label>
+          <p class="muted">Giá mới áp dụng cho xe ra sau khi lưu; vé đang chờ trả giữ nguyên số tiền cũ. Mỗi lần đổi đều ghi vào nhật ký.</p>
+          <div class="form"><button class="btn">Lưu cài đặt</button></div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <aside class="side">
+    <section class="panel queue" id="queue" aria-live="polite">
+      <h2>Thu tiền <span class="count" id="qCount"></span></h2>
+      <p class="banknote" id="bank"></p>
+      <div id="unmatched" class="unmatched"></div>
+      <div id="pending"><p class="empty">Không có xe chờ trả tiền. Khách quẹt thẻ ở cổng ra thì vé và mã QR hiện ở đây.</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Nhật ký</h2>
+      <div class="log" id="events"></div>
+    </section>
+
+    <details class="panel tools" id="tools">
+      <summary>Thử khi chưa có thiết bị</summary>
+      <p class="muted" style="margin:0;font-size:13.5px">Dùng khi chưa cắm cam hoặc đầu đọc thẻ. Thao tác ở đây vẫn ghi vào sổ thật.</p>
+      <div class="grp">
+        <label for="simIn">Giả lập cam đọc biển</label>
+        <div class="form"><input id="simIn" placeholder="vd 59X112345">
+          <button class="btn quiet" type="button" onclick="simPlate('in')">Cổng vào</button>
+          <button class="btn quiet" type="button" onclick="simPlate('out')">Cổng ra</button></div>
+      </div>
+      <div class="grp">
+        <label for="uid">Giả lập quẹt thẻ RFID</label>
+        <div class="form"><input id="uid" placeholder="vd A1B2C3D4">
+          <button class="btn quiet" type="button" onclick="api('/api/card', {uid: val('uid')})">Quẹt thẻ</button></div>
+        <span class="muted" style="font-size:13px">Thẻ chưa trong bãi thì vào; đang trong bãi thì ra và hiện QR.</span>
+      </div>
+    </details>
+  </aside>
+</div>
+<div id="toast" role="status" hidden></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const val = id => document.getElementById(id).value.trim();
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = n => Number(n).toLocaleString('vi-VN') + 'đ';
+const hm = t => t ? new Date(t * 1000).toLocaleTimeString('vi-VN', {hour:'2-digit', minute:'2-digit'}) : '—';
+const dm = t => new Date(t * 1000).toLocaleDateString('vi-VN', {day:'2-digit', month:'2-digit'});
+const dur = s => { const m = Math.max(0, Math.floor(s / 60)); return m < 60 ? m + ' phút' : Math.floor(m / 60) + ' giờ ' + (m % 60) + ' phút'; };
+const kind = k => `<span class="kind ${k}">${k === 'resident' ? 'Cư dân' : 'Vãng lai'}</span>`;
+// 59X112345 -> 59X1-123.45 ; 51G1234 -> 51G-1234 (khớp PLATE_RE trong alpr.py)
+const fmtPlate = p => { const m = /^(\d{2}[A-Z][A-Z0-9]??)(\d{5}|\d{4})$/.exec(p || ''); return !m ? (p || '') :
+  m[1] + '-' + (m[2].length === 5 ? m[2].slice(0, 3) + '.' + m[2].slice(3) : m[2]); };
+const plate = (p, cls = '') => p ? `<span class="plate ${cls}">${esc(fmtPlate(p))}</span>` : '<span class="muted">—</span>';
+// ảnh xe lúc vào/ra: photos/<mã phiên>_<giờ vào>_<in|out>.jpg (app.py snapshot); không có thì hiện ô trống
+const photoUrl = (id, tin, side) => `/photo/${id}_${Math.floor(tin)}_${side}.jpg`;
+const NOPHOTO = `this.outerHTML='<span class=&quot;nophoto&quot;>Không có ảnh</span>'`;
+const shot = (id, tin, side, cap) => `<figure><a href="${photoUrl(id, tin, side)}" target="_blank"><img src="${photoUrl(id, tin, side)}" alt="${cap}" onerror="${NOPHOTO}"></a><figcaption>${cap}</figcaption></figure>`;
+const thumb = (id, tin, side) => `<a href="${photoUrl(id, tin, side)}" target="_blank"><img src="${photoUrl(id, tin, side)}" alt="Ảnh ${side === 'in' ? 'vào' : 'ra'}" loading="lazy" onerror="${NOPHOTO}"></a>`;
+// biển cam cổng ra đọc lúc khách vãng lai ra, so với biển lúc vào (app.py lưu plate_out)
+const plateOut = x => x.kind !== 'visitor' ? '<span class="muted">—</span>'
+  : !x.plate_out ? '<span class="muted">Không đọc được</span>'
+  : plate(x.plate_out, x.plate && x.plate !== x.plate_out ? 'ban' : '')
+    + (!x.plate ? '' : x.plate === x.plate_out ? '<span class="match ok">Khớp</span>' : '<span class="match bad">Không khớp</span>');
+const ARM_UP_SECONDS = 5;  // = OPEN_MS trong firmware; ESP32 không báo lại vị trí thật
+
+let S = null, tab = 'inside';
+try { tab = localStorage.getItem('tab') || tab; } catch (e) {}
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 3000);
+}
+
+async function api(url, data, okMsg) {
+  try {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+    const j = await r.json();
+    if (r.status === 401 && j.login) { showLogin(); return false; }
+    if (!r.ok) { toast(j.error || 'Thao tác không thành công'); return false; }
+    if (okMsg) toast(okMsg);
+    refresh();
+    return true;
+  } catch (e) { toast('Không kết nối được tới máy chủ bãi xe. Kiểm tra Pi còn bật và cùng mạng.'); return false; }
+}
+
+function showLogin() { $('#login').hidden = false; $('#pw').focus(); }
+async function login(e) {
+  e.preventDefault();
+  const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password: $('#pw').value})});
+  if (!r.ok) { $('#loginErr').textContent = 'Sai mật khẩu. Hỏi quản lý tòa nhà nếu quên.'; return; }
+  $('#login').hidden = true; $('#pw').value = ''; $('#loginErr').textContent = '';
+  document.querySelectorAll('.screen img').forEach(i => i.src = i.src.split('?')[0] + '?' + Date.now());  // nạp lại cam sau khi có cookie
+  $('#logout').hidden = false; refresh();
+}
+async function logout() { await fetch('/api/logout', {method: 'POST', body: '{}'}); location.reload(); }
+
+function openGate(gate) { api('/api/open', {gate}, gate === 'in' ? 'Đã mở cổng vào' : 'Đã mở cổng ra'); }
+function simPlate(gate) { api('/api/plate', {gate, plate: val('simIn')}); }
+// form cư dân ('r') / biển chặn ('b') dùng chung cho thêm và sửa: đang sửa thì nhớ biển cũ trong editing[k]
+const editing = {r: '', b: ''};
+function cancelEdit(k) {
+  editing[k] = '';
+  $(k === 'r' ? '#rPlate' : '#bPlate').form.reset();
+  $('#' + k + 'Btn').textContent = k === 'r' ? 'Thêm cư dân' : 'Chặn biển';
+  $('#' + k + 'Cancel').hidden = true;
+}
+function startEdit(k, plateNo, fields) {
+  editing[k] = plateNo;
+  for (const [id, v] of Object.entries(fields)) $('#' + id).value = v || '';
+  $('#' + k + 'Btn').textContent = 'Lưu thay đổi';
+  $('#' + k + 'Cancel').hidden = false;
+  $('#' + k + 'Plate').focus();
+}
+function editResident(p) { const r = S.residents.find(x => x.plate === p); startEdit('r', p, {rPlate: fmtPlate(p), rOwner: r.owner, rApt: r.apartment}); }
+function editBan(p) { const b = S.blacklist.find(x => x.plate === p); startEdit('b', p, {bPlate: fmtPlate(p), bReason: b.reason}); }
+async function addResident(e) {
+  e.preventDefault();
+  if (await api('/api/residents', {plate: val('rPlate'), owner: val('rOwner'), apartment: val('rApt'), old_plate: editing.r},
+                editing.r ? 'Đã lưu thay đổi cư dân' : 'Đã thêm cư dân')) cancelEdit('r');
+}
+async function addBan(e) {
+  e.preventDefault();
+  if (await api('/api/blacklist', {plate: val('bPlate'), reason: val('bReason'), old_plate: editing.b},
+                editing.b ? 'Đã lưu thay đổi' : 'Đã chặn biển')) cancelEdit('b');
+}
+// xe đang trong bãi: sửa biển cam đọc sai, hủy lượt (xe quay đầu, nhầm lẫn)
+function editPlate(id, label) {
+  const p = prompt(`Sửa biển số cho lượt ${label}:`, label.startsWith('thẻ') ? '' : label);
+  if (p) api('/api/session/update', {id, plate: p}, 'Đã sửa biển số');
+}
+function voidSession(id, label) {
+  const r = prompt(`Hủy lượt ${label}? Xe bị xóa khỏi bãi, không thu tiền. Ghi lý do (vd: xe quay đầu không vào):`);
+  if (r !== null) api('/api/session/void', {id, reason: r}, 'Đã hủy lượt');
+}
+function delResident(p) { if (confirm(`Xóa cư dân ${fmtPlate(p)}? Xe này sẽ phải quẹt thẻ như khách.`)) api('/api/residents/delete', {plate: p}, 'Đã xóa cư dân'); }
+function unban(p) { if (confirm(`Bỏ chặn biển ${fmtPlate(p)}?`)) api('/api/blacklist/delete', {plate: p}, 'Đã bỏ chặn biển'); }
+function assign(key, code) {
+  if (confirm(`Gán khoản tiền này cho vé ${code}?
+Chỉ gán khi đã hỏi khách và chắc đây là tiền của xe này.`))
+    api('/api/assign', {key, code}, 'Đã gán tiền cho vé ' + code);
+}
+function pay(code, mismatch) {
+  if (mismatch && !confirm('Biển lúc ra KHÁC biển lúc vào.\nĐã kiểm tra đúng xe và giấy tờ của khách chưa?')) return;
+  api('/api/paid', {code}, 'Đã thu tiền, mở cổng ra');
+}
+function checkoutNow(id, label) {
+  if (confirm(`Tính tiền cho khách ${label} ngay?
+Dùng khi cam cổng ra không đọc được biển và khách không có thẻ.`))
+    api('/api/checkout', {id}, 'Đã tạo vé thu tiền');
+}
+function lost(id, label) {
+  if (confirm(`Khách ${label} báo mất thẻ?\nTiền gửi xe sẽ cộng phí mất thẻ ${money(S.lost_fee)}, hiện QR thu tiền rồi mới mở cổng ra.`))
+    api('/api/lost', {id}, 'Đã tạo khoản thu mất thẻ');
+}
+
+function setTab(t) {
+  tab = t;
+  if (t === 'settings' && S) { $('#setPrice').value = S.price; $('#setLost').value = S.lost_fee; $('#setSlots').value = S.slots; }
+  if (t === 'stats') setTimeout(loadStats);  // hoãn: lúc tải trang setTab chạy trước khi statDays được khai báo
+  try { localStorage.setItem('tab', t); } catch (e) {}
+  document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  document.querySelectorAll('[data-pane]').forEach(p => p.hidden = p.dataset.pane !== t);
+}
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+setTab(tab);
+
+let pendingKey = '';
+function renderPending(list) {
+  $('#queue').classList.toggle('has', list.length > 0);
+  $('#qCount').textContent = list.length ? `${list.length} xe đang chờ` : '';
+  const key = list.map(p => p.code + p.amount + (p.mismatch || '') + p.paid).join();
+  if (key === pendingKey) return;  // chỉ vẽ lại QR khi danh sách đổi
+  pendingKey = key;
+  const box = $('#pending');
+  if (!list.length) { box.innerHTML = '<p class="empty">Không có xe chờ trả tiền. Xe khách tới cổng ra thì vé và mã QR hiện ở đây.</p>'; return; }
+  box.innerHTML = list.map(p => `
+    <div class="ticket">
+      <div class="row">
+        <div class="qr" id="qr-${esc(p.code)}"></div>
+        <div class="meta">
+          <span class="amount">${money(p.amount)}</span>
+          ${p.plate ? plate(p.plate) : ''}
+          <span>${p.card ? `Thẻ <span class="card-id">${esc(p.card)}</span>` : 'Vào bằng biển số'}, ra lúc ${hm(p.t)}</span>
+          ${p.lost ? `<span class="lostnote">Đã gồm phí mất thẻ</span>` : ''}
+          ${p.paid > 0 ? `<span class="lostnote">Đã nhận ${money(p.paid)}, còn thiếu ${money(p.amount - p.paid)}</span>` : ''}
+        </div>
+      </div>
+      ${p.mismatch ? `<div class="mismatch"><b>Biển không khớp</b><span>Vào ${plate(p.plate)} nhưng ra ${plate(p.mismatch)}</span>
+        <span>Kiểm tra xe và giấy tờ trước khi cho ra.</span></div>` : ''}
+      <div class="shots">${shot(p.session, p.time_in, 'in', 'Lúc vào')}${shot(p.session, p.time_in, 'out', 'Lúc ra')}</div>
+      <div class="code"><span>Nội dung chuyển khoản</span><b>${esc(p.code)}</b></div>
+      <button class="btn pay" onclick="pay('${esc(p.code)}', ${p.mismatch ? 1 : 0})">${p.mismatch ? 'Đã kiểm tra xe, nhận ' : 'Đã nhận '}${money(p.amount)}, mở cổng ra</button>
+    </div>`).join('');
+  for (const p of list) {
+    const el = document.getElementById('qr-' + p.code);
+    if (window.QRCode) new QRCode(el, {text: p.payload, width: 256, height: 256, correctLevel: QRCode.CorrectLevel.M});
+    else el.textContent = 'Không tải được mã QR. Tải lại trang (F5).';
+  }
+}
+
+const lastPlate = {};
+function renderGates(s, banned, residents) {
+  for (const [gate, g] of Object.entries(s.gates)) {
+    const el = $(`[data-gate=${gate}]`);
+    const on = $('[data-online]', el);
+    on.textContent = !g.online ? 'Mất cam' : g.bad ? 'Hình cam lỗi, đang tự sửa' : g.active ? `Đang đọc biển, ${g.fps.toLocaleString('vi-VN')} khung/giây` : 'Cam đang chạy, chờ xe';
+    on.className = 'live ' + (g.online && !g.bad ? 'ok' : 'bad');
+    const img = $('.screen img', el), live = g.online && img.naturalWidth > 0;
+    $('.screen', el).classList.toggle('off', !live);
+    $('[data-nosig]', el).hidden = live;
+    $('[data-nosig]', el).innerHTML = g.online ? 'Đang kết nối cam…' : `Mất tín hiệu cam cổng ${gate === 'in' ? 'vào' : 'ra'}.<br>Kiểm tra cáp USB.`;
+
+    // barie: lệnh mở gần nhất trong nhật ký (log của app.py ghi "Mở cổng vào: ..." / "Mở cổng ra: ...")
+    const opened = s.events.find(e => e.msg.startsWith(gate === 'in' ? 'Mở cổng vào' : 'Mở cổng ra'));
+    const up = opened && s.now - opened.t < ARM_UP_SECONDS;
+    el.classList.toggle('up', !!up);
+    $('[data-state]', el).textContent = up ? 'Đang mở' : 'Đang đóng';
+
+    const pl = $('[data-plate]', el), who = $('[data-who]', el);
+    if (!g.plate) { pl.className = 'plate big none'; pl.textContent = '— — —'; who.textContent = 'Chưa đọc được biển'; continue; }
+    const r = residents.get(g.plate), b = banned.get(g.plate);
+    pl.className = 'plate big' + (b ? ' ban' : r ? ' res' : '');
+    pl.textContent = fmtPlate(g.plate);
+    const ago = Math.max(0, Math.round(s.now - g.plate_t));
+    const when = ago < 60 ? `${ago} giây trước` : `lúc ${hm(g.plate_t)}`;
+    who.innerHTML = b ? `<b class="ban">Biển bị chặn</b>${esc(b.reason || 'Không ghi lý do')}, ${when}`
+      : r ? `<b>Cư dân${r.apartment ? ' căn ' + esc(r.apartment) : ''}</b>${r.owner ? esc(r.owner) + ', ' : ''}${when}`
+      : `<b>Khách vãng lai</b>${(v => v ? 'Trong bãi từ ' + hm(v.time_in) : 'Không có trong bãi')(s.inside.find(x => x.kind === 'visitor' && x.plate === g.plate))}. Đọc biển ${when}`;
+    if (lastPlate[gate] !== g.plate + g.plate_t) {  // biển mới: nháy nhẹ
+      if (lastPlate[gate] !== undefined) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+      lastPlate[gate] = g.plate + g.plate_t;
+    }
+  }
+}
+
+const statusOf = x => x.note ? `<span class="status void">${esc(x.note)}</span>`
+  : x.time_out ? `<span class="status out">Đã ra ${dm(x.time_out)} ${hm(x.time_out)}</span>`
+  : `<span class="status in">Trong bãi từ ${hm(x.time_in)}</span>`;
+async function doSearch(e) {
+  if (e) e.preventDefault();
+  const q = val('sq');
+  if (!q) return;
+  try {
+    const r = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json();
+    $('#sres').innerHTML = (r.residents.length ? `<h3>Cư dân (${r.residents.length})</h3><div class="scroll"><table>
+        <thead><tr><th>Biển số</th><th>Chủ xe</th><th>Căn hộ</th><th>Tình trạng</th></tr></thead><tbody>` +
+        r.residents.map(x => `<tr><td>${plate(x.plate)}</td><td>${esc(x.owner || '—')}</td><td>${esc(x.apartment || '—')}</td>
+          <td>${x.inside_since ? `<span class="status in">Trong bãi từ ${hm(x.inside_since)}</span>` : '<span class="status out">Không trong bãi</span>'}</td></tr>`).join('')
+        + '</tbody></table></div>' : '')
+      + (r.sessions.length ? `<h3>Lượt gửi gần nhất (${r.sessions.length})</h3><div class="scroll"><table>
+        <thead><tr><th>Loại</th><th>Biển vào / thẻ</th><th>Biển ra</th><th>Vào</th><th class="num">Phí</th><th>Tình trạng</th></tr></thead><tbody>` +
+        r.sessions.map(x => `<tr><td>${kind(x.kind)}</td><td>${x.plate ? plate(x.plate) : `<span class="card-id">${esc(x.card || '—')}</span>`}</td>
+          <td>${x.time_out ? plateOut(x) : '—'}</td><td>${dm(x.time_in)} ${hm(x.time_in)}</td>
+          <td class="num">${x.kind === 'resident' ? 'Miễn phí' : x.time_out ? money(x.fee) : '—'}</td><td>${statusOf(x)}</td></tr>`).join('')
+        + '</tbody></table></div>' : '')
+      || `<p class="muted">Không tìm thấy xe hay cư dân nào khớp "${esc(q)}". Thử gõ ít ký tự hơn, vd 4-5 số cuối của biển.</p>`;
+  } catch (err) { toast('Không tìm được: mất kết nối tới Pi'); }
+}
+
+let statDays = 7, statT = 0;
+try { statDays = +localStorage.getItem('statDays') || 7; } catch (e) {}
+document.querySelectorAll('.seg .btn').forEach(b => b.onclick = () => {
+  statDays = +b.dataset.days;
+  try { localStorage.setItem('statDays', statDays); } catch (e) {}
+  loadStats();
+});
+async function loadStats() {
+  statT = Date.now();
+  document.querySelectorAll('.seg .btn').forEach(b => b.setAttribute('aria-pressed', +b.dataset.days === statDays));
+  let t;
+  try { t = await (await fetch('/api/stats?days=' + statDays)).json(); } catch (e) { return; }
+  const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '—';
+  $('#stRange').textContent = statDays === 1 ? 'Từ 0h hôm nay' : `Từ ${dm(t.daily[0].day)} đến hôm nay`;
+  $('#kpis').innerHTML = [
+    ['Doanh thu', money(t.revenue)], ['Lượt xe vào', t.visits], ['Cư dân / khách', `${t.residents} / ${t.visitors}`],
+    ['Đang trong bãi', t.inside], ['Khách gửi trung bình', dur(t.avg_minutes * 60)],
+    ['Cam đọc được biển khách', pct(t.plate_read, t.visitors)], ['Biển vào/ra không khớp', t.mismatch, t.mismatch > 0],
+    ['Lượt bị hủy', t.voided, t.voided > 0],
+  ].map(([k, v, bad]) => `<div><span>${k}</span><b class="${bad ? 'bad' : ''}">${v}</b></div>`).join('');
+  bars($('#wRev'), $('#wAxis'), t.daily.map(d => ({...d, v: d.revenue})),
+       d => t.days > 10 ? (new Date(d.day * 1000).getDate() % 5 ? '' : dm(d.day)) : dm(d.day),
+       d => `${dm(d.day)}: ${money(d.revenue)}, ${d.visits} lượt vào`, t.days - 1);
+  $('#weekSum').textContent = `Tổng ${money(t.revenue)}, ${t.visits} lượt vào`;
+  const hh = Object.fromEntries(t.hourly.map(r => [r.h, r.n])), nowH = new Date().getHours();
+  bars($('#hBars'), $('#hAxis'), Array.from({length: 24}, (_, h) => ({h, v: hh[h] || 0})), r => r.h % 6 ? '' : r.h + 'h',
+       r => `${r.h}h: ${r.v} lượt`, statDays === 1 ? nowH : -1);
+  $('#daySum').textContent = statDays === 1 ? 'Hôm nay' : `Cộng dồn ${statDays} ngày`;
+  $('#stTop').innerHTML = '<thead><tr><th>Biển số</th><th class="num">Số lượt</th><th class="num">Đã trả</th></tr></thead>' +
+    (t.top.map(x => `<tr><td>${plate(x.plate)}</td><td class="num">${x.n}</td><td class="num">${money(x.fee || 0)}</td></tr>`).join('')
+     || '<tr><td colspan="3" class="muted">Chưa có lượt nào.</td></tr>');
+  $('#stHow').innerHTML = '<thead><tr><th>Cách</th><th class="num">Số lượt</th><th class="num">Số tiền</th></tr></thead>' +
+    (t.by_how.map(x => `<tr><td>${esc(x.how === 'SePay' ? 'Tự động (SePay)' : x.how)}</td><td class="num">${x.n}</td><td class="num">${money(x.fee || 0)}</td></tr>`).join('')
+     || '<tr><td colspan="3" class="muted">Chưa thu tiền lượt nào.</td></tr>');
+}
+async function saveSettings(e) {
+  e.preventDefault();
+  await api('/api/settings', {price_per_hour: +$('#setPrice').value, lost_card_fee: +$('#setLost').value,
+                              visitor_slots: +$('#setSlots').value}, 'Đã lưu cài đặt');
+}
+
+function bars(el, axisEl, rows, fmt, tip, todayIdx) {
+  const max = Math.max(1, ...rows.map(r => r.v));
+  el.innerHTML = rows.map((r, i) => `<div class="${i === todayIdx ? 'today' : ''}" style="height:${r.v / max * 100}%" data-tip="${esc(tip(r))}"></div>`).join('');
+  axisEl.innerHTML = rows.map(r => `<span>${esc(fmt(r))}</span>`).join('');
+}
+
+function draw() {
+  const s = S; if (!s) return;
+  const residents = new Map(s.residents.map(r => [r.plate, r]));
+  const banned = new Map(s.blacklist.map(b => [b.plate, b]));
+
+  $('#devEsp').className = 'dev ' + (s.esp ? 'ok' : 'bad');
+  $('#devEsp').textContent = s.esp ? 'Barie và đầu đọc thẻ' : 'Chưa cắm ESP32';
+  $('#devEsp').title = s.esp ? 'ESP32: ' + s.esp : 'Barie và đầu đọc thẻ chưa hoạt động. Cắm ESP32 vào Pi bằng cáp USB.';
+  $('#price').textContent = money(s.price) + '/giờ';
+  $('#revenue').textContent = money(s.revenue_today);
+  const vis = s.inside.filter(x => x.kind === 'visitor').length;
+  $('#occ').textContent = `${vis}/${s.slots}`;
+  $('#occ').style.color = vis >= s.slots ? 'var(--red)' : '';
+  $('#slots').classList.toggle('full', vis >= s.slots);
+  if (s.slots <= 80) $('#slots').innerHTML = Array.from({length: s.slots}, (_, i) => `<i class="${i < vis ? 'on' : ''}"></i>`).join('');
+  $('#clock').textContent = new Date(s.now * 1000).toLocaleString('vi-VN', {weekday:'long', day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
+
+  renderGates(s, banned, residents);
+  renderPending(s.pending);
+  $('#sheet').hidden = !s.sheet;
+  if (s.sheet) $('#sheet').href = s.sheet;
+  const um = s.pending.length ? s.unmatched : [];  // chỉ cần gán khi có vé đang chờ
+  const ukey = um.map(u => u.key).join() + '|' + s.pending.map(p => p.code).join();
+  if (ukey !== draw.ukey) draw.ukey = ukey, $('#unmatched').innerHTML = !um.length ? '' :
+    '<h3>Tiền về chưa khớp vé</h3>' + um.map(u => `<div class="um">
+      <span><b>${money(u.amount)}</b> lúc ${hm(u.t)}</span><span class="note">Nội dung: ${esc(u.content || '(trống)')}</span>
+      <div class="form">${s.pending.map(p => `<button class="btn quiet" onclick="assign('${esc(u.key)}', '${esc(p.code)}')">Gán cho ${esc(p.code)}</button>`).join('')}</div>
+    </div>`).join('');
+  const bk = $('#bank');  // tự biết tiền về qua SePay (app.py sepay_poll)
+  bk.className = 'banknote ' + (!s.bank.on ? '' : s.bank.err ? 'bad' : 'ok');
+  bk.textContent = !s.bank.on ? 'Kiểm tra tiền về trong app ngân hàng rồi bấm "Đã nhận".'
+    : s.bank.err ? `${s.bank.err}. Kiểm tra tiền về bằng tay rồi bấm "Đã nhận".`
+    : s.bank.ok ? 'Tự nhận biết tiền về qua SePay: tiền về đủ là cổng tự mở.' : 'Đang kết nối SePay…';
+  const paying = new Set(s.pending.map(p => p.session));
+
+  $('#nInside').textContent = s.inside.length;
+  $('#inside').innerHTML = s.inside.map(x => {
+    const t = s.now - x.time_in, visitor = x.kind === 'visitor';
+    const est = visitor ? money(Math.max(1, Math.ceil(t / 3600)) * s.price) : 'Miễn phí';
+    const label = esc(fmtPlate(x.plate) || 'thẻ ' + x.card);
+    return `<tr><td>${kind(x.kind)}</td><td>${plate(x.plate, banned.has(x.plate) ? 'ban' : '')}</td><td class="card-id">${esc(x.card || '—')}</td>
+      <td>${hm(x.time_in)}</td><td class="num ${t > 86400 ? 'long' : ''}">${dur(t)}</td><td class="num">${est}</td>
+      <td class="num">${visitor ? (paying.has(x.id) ? '<span class="muted">Đang chờ trả</span>'
+        : `<button class="btn warn" onclick="checkoutNow(${x.id}, '${label}')">Tính tiền</button>`
+          + (x.card ? `<button class="btn warn" onclick="lost(${x.id}, '${label}')">Mất thẻ</button>` : '')) : ''}
+        <button class="btn warn" onclick="editPlate(${x.id}, '${label}')">Sửa biển</button><button class="btn warn" onclick="voidSession(${x.id}, '${label}')">Hủy lượt</button></td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">Bãi đang trống.</td></tr>';
+
+  const q = val('hq').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const hist = s.history.filter(x => !q || [x.plate, x.plate_out, x.card].some(v => (v || '').includes(q)));
+  $('#hcount').textContent = q ? `${hist.length} kết quả trong 100 lượt gần nhất` : '100 lượt gần nhất';
+  const hkey = hist.map(x => x.id).join() + q;
+  if (hkey !== draw.hkey) draw.hkey = hkey, $('#history').innerHTML = hist.map(x =>
+    `<tr><td>${kind(x.kind)}</td><td>${x.plate ? plate(x.plate) : `<span class="card-id">${esc(x.card || '—')}</span>`}</td>
+     <td>${plateOut(x)}</td>
+     <td><div class="thumbs">${thumb(x.id, x.time_in, 'in')}${thumb(x.id, x.time_in, 'out')}</div></td>
+     <td>${dm(x.time_in)} ${hm(x.time_in)}</td><td>${hm(x.time_out)}</td><td class="num">${dur(x.time_out - x.time_in)}</td>
+     <td class="num">${x.kind === 'resident' ? 'Miễn phí' : money(x.fee)}</td></tr>`).join('') ||
+    `<tr><td colspan="8" class="muted">${q ? 'Không có lượt nào khớp. Thử gõ ít ký tự hơn.' : 'Chưa có xe nào ra.'}</td></tr>`;
+
+  $('#nRes').textContent = s.residents.length;
+  $('#residents').innerHTML = s.residents.map(r =>
+    `<tr><td>${plate(r.plate)}</td><td>${esc(r.owner || '—')}</td><td>${esc(r.apartment || '—')}</td>
+     <td class="num"><button class="btn warn" onclick="editResident('${esc(r.plate)}')">Sửa</button><button class="btn warn" onclick="delResident('${esc(r.plate)}')">Xóa</button></td></tr>`).join('') ||
+    '<tr><td colspan="4" class="muted">Chưa có cư dân. Thêm biển số ở trên để xe cư dân tự mở cổng.</td></tr>';
+
+  $('#nBan').textContent = s.blacklist.length;
+  $('#blacklist').innerHTML = s.blacklist.map(b =>
+    `<tr><td>${plate(b.plate, 'ban')}</td><td>${esc(b.reason || '—')}</td><td>${dm(b.t)}</td>
+     <td class="num"><button class="btn warn" onclick="editBan('${esc(b.plate)}')">Sửa</button><button class="btn warn" onclick="unban('${esc(b.plate)}')">Bỏ chặn</button></td></tr>`).join('') ||
+    '<tr><td colspan="4" class="muted">Chưa chặn biển nào.</td></tr>';
+
+  if (tab === 'stats' && Date.now() - statT > 10000) loadStats();
+
+  $('#events').innerHTML = s.events.map(e => {
+    const cls = /^(CẢNH BÁO|Từ chối)/.test(e.msg) ? 'alert' : /^Mở cổng/.test(e.msg) ? 'open' : '';
+    return `<div><time>${hm(e.t)}</time><span class="${cls}">${esc(e.msg)}</span></div>`;
+  }).join('');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    if (r.status === 401) { showLogin(); return; }
+    S = await r.json();
+  } catch (e) { $('#devEsp').className = 'dev bad'; $('#devEsp').textContent = 'Mất kết nối tới Pi'; return; }
+  $('#logout').hidden = !S.auth;
+  draw();
+}
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', draw));
+// luồng cam đứt (chưa đăng nhập, app khởi động lại, mất mạng): thử nối lại sau 3 giây
+document.querySelectorAll('.screen img').forEach(i => i.onerror = () =>
+  setTimeout(() => i.src = i.src.split('?')[0] + '?' + Date.now(), 3000));
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# secrets / per-machine overrides
+config_local.py
+# runtime data (app tự tạo lại)
+parking.db
+parking.db-*
+photos/
+# env
+.venv/
+__pycache__/
+*.pyc

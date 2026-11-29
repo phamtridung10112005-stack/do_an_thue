@@ -1,0 +1,13 @@
+[Unit]
+Description=Bai do xe chung cu (dashboard + nhan dien bien so)
+After=network.target
+
+[Service]
+User=junpham
+WorkingDirectory=/home/junpham/alpr_bienso
+ExecStart=/home/junpham/alpr_bienso/.venv/bin/python app.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
